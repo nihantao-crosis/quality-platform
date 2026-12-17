@@ -840,6 +840,14 @@ describe('刻度记数法守护', () => {
     }
   });
 
+  it('跨引擎的 10⁻⁴ 舍入误差保留定点标签，真实的小量程仍用指数', () => {
+    const edge = 1e-4 * (1 - Number.EPSILON);
+    const ticks = [-edge, 0, edge];
+    expect(ticks.map(tickFormatter(ticks))).toEqual(['-0.0001', '0.0000', '0.0001']);
+    const smaller = [9.997e-5, 9.998e-5, 9.999e-5];
+    expect(smaller.map(tickFormatter(smaller))).toEqual(['9.997e-5', '9.998e-5', '9.999e-5']);
+  });
+
   it('指数模式的尾数位数随步长推出(固定 3 位有效数字即红)', () => {
     // 相对步长 1e-3 量级:固定 2 位小数的 toExponential 会把 5 个刻度压成同一串
     const ticks = [1.0000e-15, 1.0005e-15, 1.0010e-15, 1.0015e-15, 1.0020e-15];

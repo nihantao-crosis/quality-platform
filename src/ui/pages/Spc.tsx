@@ -477,8 +477,16 @@ export function computeSpcPageView({
       }
     : baseReport;
 
+  // 标签只随分析输入变化，让控制图在点选时复用已渲染的采样点。
+  const labWord = { 'xbar-r': '子组', 'xbar-s': '子组', 'i-mr': '观测', ewma: '点', cusum: '点', p: '样本', c: '单位' }[effType];
+  const mainLabels = effType === 'p' || effType === 'c' ? undefined : labelsFor(main.props.data.length);
+  const ptLab = (i: number) => effType === 'p'
+    ? `${labWord} ${i + 1}（n=${pModel.pNs[i]}）`
+    : labWord + ' ' + (mainLabels?.[i] ?? (i + 1));
+  const mrPtLab = (i: number) => ptLab(i + 1);
+
   return {
-    M, textCols, labelsFor, stageCol, canStage, stageError, stageBlocked, advancedUnavailable, shewhartUnavailable, sigmaUnavailable,
+    M, textCols, labelsFor, ptLab, mrPtLab, stageCol, canStage, stageError, stageBlocked, advancedUnavailable, shewhartUnavailable, sigmaUnavailable,
     staged, advData, ewma, cusum, variableName,
     specs, effType, spec, main, viol, dispViolByChart, violations, variationChartLabel, stats, report,
   };
@@ -553,19 +561,13 @@ function SpcView({ T }: { T: ChartTokens }) {
     );
   }
   const {
-    M, textCols, labelsFor, stageCol, canStage, stageError, stageBlocked, sigmaUnavailable, advData, ewma, cusum, variableName,
+    M, textCols, ptLab, mrPtLab, stageCol, canStage, stageError, stageBlocked, sigmaUnavailable, advData, ewma, cusum, variableName,
     specs, effType, spec, main, viol, dispViolByChart, violations, variationChartLabel, stats, report,
   } = view;
   const uniqueViolCount = violations.affectedPointCount;
   const variationViolCount = violations.variation.affectedPointCount;
 
   const sel = selSub != null && selSub < main.props.data.length ? selSub : null;
-  const labWord = { 'xbar-r': '子组', 'xbar-s': '子组', 'i-mr': '观测', ewma: '点', cusum: '点', p: '样本', c: '单位' }[effType];
-  const mainLabels = effType === 'p' || effType === 'c' ? undefined : labelsFor(main.props.data.length);
-  const ptLab = (i: number) => effType === 'p'
-    ? `${labWord} ${i + 1}（n=${pModel.pNs[i]}）`
-    : labWord + ' ' + (mainLabels?.[i] ?? (i + 1));
-
   let subRows: { k: string; v: string }[] = [];
   if (sel != null) {
     if (effType === 'xbar-r' || effType === 'xbar-s') {
@@ -811,7 +813,7 @@ function SpcView({ T }: { T: ChartTokens }) {
                   violations={ch.main ? viol : dispViolByChart.get(ch.t)}
                   sel={chartSelection}
                   onPoint={selectChartPoint}
-                  ptLabel={effType === 'i-mr' && !ch.main ? (i) => ptLab(i + 1) : ptLab}
+                  ptLabel={effType === 'i-mr' && !ch.main ? mrPtLab : ptLab}
                 />
               );
             };

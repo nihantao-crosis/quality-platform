@@ -2,7 +2,7 @@
  * 控制图（交互点选）— 从原型 controlChart() 迁移。
  * 中心线/UCL/LCL/σ 分区/失控点高亮/选中描边圈/点击回调。
  */
-import { memo, Fragment, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, Fragment, useCallback, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { decimateUniform, arrMin, arrMax, decimateMinMax } from '../../core';
 import type { ChartTokens } from '../tokens';
 import { tickFormatter, niceTicks } from '../tokens';
@@ -74,6 +74,39 @@ export interface ControlChartProps {
   hideXAxis?: boolean;
 }
 
+// 交互事件由点所在的组统一处理，避免每次选择都给数千个 SVG 点创建新的回调。
+function pointIndex(target: EventTarget): number | null {
+  const raw = target instanceof Element ? target.closest('circle[data-point]')?.getAttribute('data-point') : null;
+  return raw == null ? null : Number(raw);
+}
+
+function renderPoint({
+  index, x, y, T, bad, label, value, selected, interactive, tabStop,
+}: {
+  index: number; x: number; y: number; T: Pick<ChartTokens, 'r' | 'limit' | 'point' | 'bg'>;
+  bad: boolean; label: string; value: string;
+  selected: boolean; interactive: boolean; tabStop: boolean;
+}) {
+  const title = label + ' = ' + value;
+  return (
+    <Fragment key={index}>
+      {selected && <circle cx={x} cy={y} r={T.r + 5} fill="none" stroke="#1f6fb2" strokeWidth={1.8} />}
+      <circle cx={x} cy={y} r={bad ? T.r + 1.6 : T.r} fill={bad ? T.limit : T.point} stroke={T.bg} strokeWidth={1.2}>
+        <title>{title}</title>
+      </circle>
+      {interactive && (
+        <circle
+          cx={x} cy={y} r={11} fill="transparent" style={{ cursor: 'pointer' }}
+          role="button" tabIndex={tabStop ? 0 : -1} data-point={index}
+          aria-label={label + '，值 ' + value + '，查看明细'}
+        >
+          <title>{title}</title>
+        </circle>
+      )}
+    </Fragment>
+  );
+}
+
 function ControlChartImpl(cfg: ControlChartProps) {
   const T = cfg.T;
   // fix2611a D4:可点击点采用 roving tabindex——整张图只占一个 Tab 停靠点(此前 SPC 页上千个点
@@ -88,43 +121,50 @@ function ControlChartImpl(cfg: ControlChartProps) {
   const data = cfg.data;
   const dec = cfg.dec ?? 3;
   const xIndexOffset = cfg.xIndexOffset ?? 0;
-  // 端点可以同时是 -MAX/+MAX，所以 y 轴的求差、padding 与映射必须在
-  // 共同坐标域中完成，不能先构造 2·MAX。常规量程 scale=1，保持原渲染路径。
-  const axisScale = finiteAxisScale([
-    data, cfg.cl, cfg.ucl, cfg.lcl,
-    cfg.uclSeries, cfg.lclSeries, cfg.clSeries, cfg.series2,
-  ]);
-  const axisCoordinate = (value: number) => value / axisScale;
-  const clCoordinate = axisCoordinate(cfg.cl);
-  const uclCoordinate = axisCoordinate(cfg.ucl);
-  const lclCoordinate = axisCoordinate(cfg.lcl);
-  const sigmaCoordinate = (uclCoordinate - clCoordinate) / 3;
-  // 大数组安全的 y 轴范围(Math.min(...) 十万级会栈溢出)
-  let ymin = Math.min(axisCoordinate(arrMin(data)), lclCoordinate, clCoordinate);
-  let ymax = Math.max(axisCoordinate(arrMax(data)), uclCoordinate, clCoordinate);
-  for (const s of [cfg.uclSeries, cfg.lclSeries, cfg.clSeries, cfg.series2]) {
-    if (s) {
-      ymin = Math.min(ymin, axisCoordinate(arrMin(s)));
-      ymax = Math.max(ymax, axisCoordinate(arrMax(s)));
+  const { cl, ucl, lcl, uclSeries, lclSeries, clSeries, series2, violations, stageBoundaries, sel } = cfg;
+  // 点选和键盘移动只改变交互状态，复用全量数据算出的量程。
+  const { axisScale, ymin, ymax, clCoordinate, uclCoordinate, lclCoordinate } = useMemo(() => {
+    // 端点可以同时是 -MAX/+MAX，所以 y 轴的求差、padding 与映射必须在
+    // 共同坐标域中完成，不能先构造 2·MAX。常规量程 scale=1，保持原渲染路径。
+    const axisScale = finiteAxisScale([
+      data, cl, ucl, lcl,
+      uclSeries, lclSeries, clSeries, series2,
+    ]);
+    const axisCoordinate = (value: number) => value / axisScale;
+    const clCoordinate = axisCoordinate(cl);
+    const uclCoordinate = axisCoordinate(ucl);
+    const lclCoordinate = axisCoordinate(lcl);
+    // 大数组安全的 y 轴范围(Math.min(...) 十万级会栈溢出)
+    let ymin = Math.min(axisCoordinate(arrMin(data)), lclCoordinate, clCoordinate);
+    let ymax = Math.max(axisCoordinate(arrMax(data)), uclCoordinate, clCoordinate);
+    for (const s of [uclSeries, lclSeries, clSeries, series2]) {
+      if (s) {
+        ymin = Math.min(ymin, axisCoordinate(arrMin(s)));
+        ymax = Math.max(ymax, axisCoordinate(arrMax(s)));
+      }
     }
-  }
-  // UI-03/CORE-08:亚 ulp 跨度(常数读数的均值漂移 1 ulp)按常数处理,与 axisScale.coordinateDomain
-  // 的常量列口径一致(半宽 max(1, 4ulp));否则 pad≈1e-18 被量级吃掉,纵轴只有 1 ulp 宽。
-  const ySpan = ymax - ymin;
-  const yMagnitude = Math.max(Math.abs(ymin), Math.abs(ymax));
-  const pad = ySpan > Number.EPSILON * yMagnitude * 8
-    ? ySpan * 0.18
-    : Number.isFinite(yMagnitude) ? Math.max(1, Number.EPSILON * Math.max(1, yMagnitude) * 4) : 1;
-  ymin -= pad;
-  ymax += pad;
-  const X = (i: number) => m.l + (data.length > 1 ? i / (data.length - 1) : 0.5) * pw;
-  const YCoordinate = (value: number) => m.t + (1 - (value - ymin) / (ymax - ymin)) * ph;
-  const Y = (value: number) => YCoordinate(axisCoordinate(value));
-  const viol =
-    cfg.violations ??
-    new Set(data.map((v, i) => (v > cfg.ucl || v < cfg.lcl ? i : -1)).filter((i) => i >= 0));
-  // xIndexOffset 不只属于轴刻度：MR[0] 对应原始观测 2，默认 tooltip/辅助标签也必须映射到同一点号空间。
-  const label = (i: number) => (cfg.ptLabel ? cfg.ptLabel(i) : `点 ${i + 1 + xIndexOffset}`);
+    // UI-03/CORE-08:亚 ulp 跨度(常数读数的均值漂移 1 ulp)按常数处理,与 axisScale.coordinateDomain
+    // 的常量列口径一致(半宽 max(1, 4ulp));否则 pad≈1e-18 被量级吃掉,纵轴只有 1 ulp 宽。
+    const ySpan = ymax - ymin;
+    const yMagnitude = Math.max(Math.abs(ymin), Math.abs(ymax));
+    const pad = ySpan > Number.EPSILON * yMagnitude * 8
+      ? ySpan * 0.18
+      : Number.isFinite(yMagnitude) ? Math.max(1, Number.EPSILON * Math.max(1, yMagnitude) * 4) : 1;
+    ymin -= pad;
+    ymax += pad;
+    return { axisScale, ymin, ymax, clCoordinate, uclCoordinate, lclCoordinate };
+  }, [data, cl, ucl, lcl, uclSeries, lclSeries, clSeries, series2]);
+  const axisCoordinate = (value: number) => value / axisScale;
+  const sigmaCoordinate = (uclCoordinate - clCoordinate) / 3;
+  const X = useCallback((i: number) => m.l + (data.length > 1 ? i / (data.length - 1) : 0.5) * pw, [m.l, data.length, pw]);
+  const YCoordinate = useCallback((value: number) => m.t + (1 - (value - ymin) / (ymax - ymin)) * ph, [m.t, ymin, ymax, ph]);
+  const Y = useCallback((value: number) => YCoordinate(value / axisScale), [YCoordinate, axisScale]);
+  const viol = useMemo(() => {
+    if (violations) return violations;
+    const indices = new Set<number>();
+    data.forEach((v, i) => { if (v > ucl || v < lcl) indices.add(i); });
+    return indices;
+  }, [data, ucl, lcl, violations]);
   const tickLabel = (i: number) => {
     const raw = cfg.xLabels?.length === data.length ? cfg.xLabels[i] : String(i + 1 + xIndexOffset);
     return raw.length > 12 ? raw.slice(0, 11) + '…' : raw;
@@ -133,20 +173,34 @@ function ControlChartImpl(cfg: ControlChartProps) {
   // keep 集合自身设上限(双审 P1):趋势/漂移数据可产出十万级失控点,无界必留会把
   // 降采样整体旁路(单图数十万 SVG 节点页面挂死)——超限时对失控点均匀抽样,
   // 首末必留;判异计数与明细仍基于全量,只影响图上红点密度
-  const MAX_KEEP_VIOL = 2000;
-  const violArr = [...viol].sort((a, b) => a - b); // 按点序:抽样后首末失控点必留、红点沿 x 轴均匀
-  const keptViol = violArr.length > MAX_KEEP_VIOL
-    ? decimateUniform(violArr.length, MAX_KEEP_VIOL).map((k) => violArr[k])
-    : violArr;
-  const keep = [...keptViol, ...(cfg.sel != null ? [cfg.sel] : []), ...(cfg.stageBoundaries ?? []).flatMap((b) => [b - 1, b])];
-  const idx = decimateMinMax(data, MAX_RENDER_PTS, keep);
+  const sampledIndices = useMemo(() => {
+    const MAX_KEEP_VIOL = 2000;
+    const violArr = [...viol].sort((a, b) => a - b);
+    const keptViol = violArr.length > MAX_KEEP_VIOL
+      ? decimateUniform(violArr.length, MAX_KEEP_VIOL).map((k) => violArr[k])
+      : violArr;
+    const keep = [...keptViol, ...(stageBoundaries ?? []).flatMap((b) => [b - 1, b])];
+    return decimateMinMax(data, MAX_RENDER_PTS, keep);
+  }, [data, viol, stageBoundaries]);
+  // 必留点仅做并集，不影响分桶。联动选中未采样的点时只插入一个索引。
+  const idx = useMemo(() => {
+    if (sel == null || !Number.isInteger(sel) || sel < 0 || sel >= data.length || sampledIndices.includes(sel)) {
+      return sampledIndices;
+    }
+    const next = sampledIndices.slice();
+    next.splice(next.findIndex((i) => i > sel), 0, sel); // 降采样始终保留末点
+    return next;
+  }, [sampledIndices, sel, data.length]);
   const sampled = idx.length < data.length;
   // 停靠点：上次键盘/焦点所在点 → 当前选中点 → 首个渲染点；均须仍在渲染集合内。
   const rovingPoint = focusPoint != null && idx.includes(focusPoint)
     ? focusPoint
     : cfg.sel != null && idx.includes(cfg.sel) ? cfg.sel : idx[0];
-  const onPointKeyDown = (event: KeyboardEvent<SVGCircleElement>, position: number) => {
-    const i = idx[position];
+  const onPointKeyDown = (event: KeyboardEvent<SVGGElement>) => {
+    const i = pointIndex(event.target);
+    if (i === null) return;
+    const position = idx.indexOf(i);
+    if (position < 0) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       cfg.onPoint?.(i);
@@ -182,7 +236,7 @@ function ControlChartImpl(cfg: ControlChartProps) {
   // 自适应 X 轴刻度密度(全量时保持原每 5 点一签)
   const lblStep = Math.max(5, Math.ceil(data.length / 60) * 5);
   // Y 轴刻度:经典主题按 Minitab 用 1-2-5 圆整刻度;其余主题保持 5 等分
-  const yTicks: { coordinate: number; value: number; s: string }[] = T.classic
+  const yTicks = useMemo(() => T.classic
     ? (() => {
         const tks = niceTicks(ymin, ymax, 5);
         const values = tks.map((coordinate) => restoreAxisCoordinate(coordinate, axisScale));
@@ -207,14 +261,50 @@ function ControlChartImpl(cfg: ControlChartProps) {
           value: values[index],
           s: fmt(values[index]),
         }));
-      })();
+      })(), [T.classic, ymin, ymax, axisScale]);
   // 自审 P2:限值/中心线/σ 带/点提示必须与轴刻度共用同一记数法,否则小量程下
   // 轴走指数而 UCL/LCL 走 nf(·,dec) 全塌成「0.000」,同图两种写法且互相矛盾。
   // 限值/中心线/σ 带/点提示与轴刻度**共用同一个格式化器**(记数法一致)。
   // 闭环:不能把 cl/ucl/lcl 混进 dp 推导——它们可能与某个刻度相差 1e-15,
   // 会把自动升位逼到 15 位,让点提示变成「20.000000000000000」。
   // 位数只由刻度序列决定;限值需要更高精度时由 cfg.dec 单独兜底。
-  const chartNum = tickFormatter(yTicks.map((t) => t.value).filter(Number.isFinite), dec);
+  const chartNum = useMemo(() => tickFormatter(yTicks.map((t) => t.value).filter(Number.isFinite), dec), [yTicks, dec]);
+
+  // 只重建选中点、键盘停靠点的 SVG。按索引复用其余元素，联动插入点时不丢焦点。
+  const { ptLabel } = cfg;
+  const interactive = !!cfg.onPoint;
+  const pointLayers = useMemo(() => {
+    // App 每次更新都新建主题对象。只跟踪点实际使用的主题字段。
+    const style = { r: T.r, limit: T.limit, point: T.point, bg: T.bg };
+    const draw = (i: number, selected: boolean, tabStop: boolean) => renderPoint({
+      index: i, x: X(i), y: Y(data[i]), T: style, bad: viol.has(i), value: chartNum(data[i]),
+      // MR[0] 对应原始观测 2，默认 tooltip/辅助标签也要同步偏移。
+      label: ptLabel ? ptLabel(i) : '点 ' + (i + 1 + xIndexOffset),
+      selected, interactive, tabStop,
+    });
+    // 将连续的点放进带稳定 key 的片段。插入一个未采样点时，React 只需
+    // 核对受影响片段的子节点，无需遍历后面的每个点和它的两个圆、标题。
+    const blockSize = 64;
+    return Array.from({ length: Math.ceil(sampledIndices.length / blockSize) }, (_, block) => {
+      const start = block * blockSize;
+      const first = sampledIndices[start];
+      const end = sampledIndices[start + blockSize] ?? data.length;
+      const within = (i?: number | null) => i != null && i >= first && i < end;
+      const members = sampledIndices.slice(start, start + blockSize);
+      const normal = new Map(members.map((i) => [i, draw(i, false, false)]));
+      const layer = <Fragment key={first}>{Array.from(normal.values())}</Fragment>;
+      return (indices: number[], selected?: number | null, tabStop?: number) => {
+        if (!within(selected) && !within(tabStop)) return layer;
+        const visible = within(selected) ? indices.filter(within) : members;
+        return (
+          <Fragment key={first}>
+            {visible.map((i) => i === selected || i === tabStop
+              ? draw(i, i === selected, i === tabStop) : normal.get(i))}
+          </Fragment>
+        );
+      };
+    });
+  }, [sampledIndices, X, Y, data, T.r, T.limit, T.point, T.bg, viol, chartNum, ptLabel, xIndexOffset, interactive]);
 
   // σ 分区参考线:经典主题网格透明,需独立浅灰;判异标签(UCL/CL)经典用黑字含等号
   const zoneStroke = T.classic ? '#ccd2d9' : T.grid;
@@ -364,32 +454,19 @@ function ControlChartImpl(cfg: ControlChartProps) {
         </>
       )}
       <polyline points={idx.map((i) => `${X(i)},${Y(data[i])}`).join(' ')} fill="none" stroke={T.line} strokeWidth={T.sw} />
-      <g ref={pointsRef}>
-      {idx.map((i, position) => {
-        const v = data[i];
-        const bad = viol.has(i);
-        const sel = cfg.sel === i;
-        return (
-          <Fragment key={'p' + i}>
-            {sel && <circle cx={X(i)} cy={Y(v)} r={T.r + 5} fill="none" stroke="#1f6fb2" strokeWidth={1.8} />}
-            <circle cx={X(i)} cy={Y(v)} r={bad ? T.r + 1.6 : T.r} fill={bad ? T.limit : T.point} stroke={T.bg} strokeWidth={1.2}>
-              <title>{label(i) + ' = ' + chartNum(v)}</title>
-            </circle>
-            {cfg.onPoint && (
-              <circle
-                cx={X(i)} cy={Y(v)} r={11} fill="transparent" style={{ cursor: 'pointer' }}
-                role="button" tabIndex={i === rovingPoint ? 0 : -1} data-point={i}
-                aria-label={`${label(i)}，值 ${chartNum(v)}，查看明细`}
-                onClick={() => cfg.onPoint!(i)}
-                onFocus={() => { if (focusPoint !== i) setFocusPoint(i); }}
-                onKeyDown={(event) => onPointKeyDown(event, position)}
-              >
-                <title>{label(i) + ' = ' + chartNum(v)}</title>
-              </circle>
-            )}
-          </Fragment>
-        );
-      })}
+      <g
+        ref={pointsRef}
+        onClick={(event) => {
+          const i = pointIndex(event.target);
+          if (i !== null) cfg.onPoint?.(i);
+        }}
+        onFocus={(event) => {
+          const i = pointIndex(event.target);
+          if (i !== null && focusPoint !== i) setFocusPoint(i);
+        }}
+        onKeyDown={onPointKeyDown}
+      >
+        {pointLayers.map((render) => render(idx, sel, interactive ? rovingPoint : undefined))}
       </g>
       {!cfg.hideXAxis && idx.map((i) =>
         i % lblStep === 0 || i === data.length - 1 ? (

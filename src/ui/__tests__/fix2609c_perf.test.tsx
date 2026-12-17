@@ -10,6 +10,7 @@
 import { Profiler, type ProfilerOnRenderCallback } from 'react';
 import { performance } from 'node:perf_hooks';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { setImmediate as yieldToWorker } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_RULE_K, computeCChart, computePChart, computeVarModel, cusumSeries, evalLimitedRules, evalRules, ewmaSeries,
@@ -56,8 +57,11 @@ beforeEach(() => {
     spcRuleK: { ...DEFAULT_RULE_K }, capSubgroupMode: 'spc',
   });
 });
-afterEach(() => {
+afterEach(async () => {
   cancelPendingDatasetWork();
+  // 大表的同步 DOM 用例连续执行可阻塞工作线程超过一分钟。仅在用例之间
+  // 让 Vitest 收到 onTaskUpdate 回执，计时区间和性能门槛保持不变。
+  await yieldToWorker();
 });
 
 // ------------------------------------------------------------------ GAP-10-24(放在最前:计时不受后续 20 万行 UI 用例的堆/JIT 状态干扰)

@@ -74,6 +74,47 @@ describe('D4 控制图 roving tabindex', () => {
     expect(onPoint).toHaveBeenLastCalledWith(Number((buttons[10] as SVGElement).getAttribute('data-point')));
   });
 
+  it('联动选中未采样点时不重新扫描全表，保留顺序、最新回调和正确限值', () => {
+    let reads = 0;
+    const rows = new Proxy(Array<number>(20_000).fill(10), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const ptLabel = vi.fn((i: number) => '测量 ' + (i + 1));
+    const props = { T, data: rows, cl: 10, ucl: 12, lcl: 8, stageBoundaries: [6], ptLabel };
+    const oldClick = vi.fn();
+    const newClick = vi.fn();
+    const { container, rerender } = render(<ControlChart {...props} onPoint={oldClick} />);
+    const point = (i: number) => container.querySelector<SVGElement>(`[data-point="${i}"]`);
+    expect(point(3)).toBeNull();
+    expect(reads).toBeGreaterThanOrEqual(rows.length);
+    reads = 0;
+    ptLabel.mockClear();
+    rerender(<ControlChart {...props} T={{ ...T }} onPoint={newClick} sel={3} />);
+    const inserted = point(3)!;
+    expect(inserted.getAttribute('tabindex')).toBe('0');
+    expect(inserted.getAttribute('aria-label')).toMatch(/^测量 4，/);
+    expect(ptLabel.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(container.querySelectorAll('circle[stroke="#1f6fb2"]')).toHaveLength(1);
+    fireEvent.click(point(0)!);
+    expect(newClick).toHaveBeenCalledWith(0);
+    expect(oldClick).not.toHaveBeenCalled();
+    fireEvent.keyDown(inserted, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(point(5)); // 分段前一个点仍在
+    rerender(<ControlChart {...props} onPoint={newClick} sel={10_001} />);
+    expect(point(3)).toBeNull();
+    expect(point(10_001)?.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement).toBe(point(5)); // 跨片段切换选中点不抢焦点
+    expect(container.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+    expect(container.querySelectorAll('circle[stroke="#1f6fb2"]')).toHaveLength(1);
+    expect(reads).toBeLessThan(rows.length);
+    rerender(<ControlChart {...props} onPoint={newClick} cl={8.5} ucl={9} />);
+    expect(point(0)?.previousElementSibling?.getAttribute('fill')).toBe(T.limit);
+    expect(container.querySelector('circle[stroke="#1f6fb2"]')).toBeNull();
+  });
+
   it('选中点优先作为停靠点；无 onPoint 的静态图无任何停靠点', () => {
     const { container } = render(createElement(ControlChart, {
       T, data: data.slice(0, 30), cl: 10, ucl: 12, lcl: 8, violations: new Set<number>(), sel: 7, onPoint: () => {},
