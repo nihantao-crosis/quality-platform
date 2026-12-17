@@ -10,6 +10,7 @@
  */
 import { performance } from 'node:perf_hooks';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { setImmediate as yieldToWorker } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const spies = vi.hoisted(() => ({ computeCapability: 0, acknowledged: 0 }));
@@ -58,9 +59,12 @@ beforeEach(() => {
     spcRuleK: { ...DEFAULT_RULE_K }, capSubgroupMode: 'spc', capabilityWarningAcknowledgement: null,
   });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   cancelPendingDatasetWork();
+  // 大表的同步 DOM 用例连续执行可阻塞工作线程超过一分钟。仅在用例之间
+  // 让 Vitest 收到 onTaskUpdate 回执，计时区间和性能门槛保持不变。
+  await yieldToWorker();
 });
 
 function importWide(name: string, rowCount: number, colCount: number, textCols: Parameters<ReturnType<typeof useData.getState>['importMatrix']>[3] = []) {

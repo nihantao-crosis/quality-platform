@@ -120,7 +120,10 @@ export function tickFormatter(ticks: number[], minDp?: number): (v: number) => s
   // 既尊重用户口径,又不让 ppm 量级被四舍五入成重复标签。
   const dp = Math.max(tickDecimals(ticks), minDp ?? 0);
   const maxMag = finite.reduce((m, t) => Math.max(m, Math.abs(t)), 0);
-  const useExp = maxMag > 0 && (maxMag < 1e-4 || maxMag >= 1e15);
+  // 10⁻⁵ × 10 在部分 JS 引擎中比 10⁻⁴ 小一个浮点间距。给刻度计算的舍入
+  // 留出几 ulp，避免同一条轴和跟随它的量具限值在不同引擎间切换记数法。
+  const minFixed = 1e-4 * (1 - 8 * Number.EPSILON);
+  const useExp = maxMag > 0 && (maxMag < minFixed || maxMag >= 1e15);
   if (!useExp) {
     // 定点模式:先按步长定位数,若仍产生重复标签(ppm 量级 + 粗步长)再逐位升,最多到 12 位。
     // 闭环 P1:此前靠调用方传 minDp 兜底,结果 cfg.dec 反过来污染了常规量程的轴位数。
